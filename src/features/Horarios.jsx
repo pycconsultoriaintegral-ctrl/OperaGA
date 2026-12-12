@@ -23,6 +23,13 @@ export default function Horarios({db, set, toast, perfil, has}){
   // programador de turnos usa la vista pública (sin salario/banco) para poder
   // seguir mostrando a todo el equipo.
   const empleados = has?.('empleados','ver') ? db.empleados : (db.empleadosPublico||[]);
+  // Solo lectura: un rol con «Ver» en Horarios pero sin «Crear» ni «Editar»
+  // (ej. Gestión Humana, Consulta) ve la programación, los descansos y los
+  // compensatorios, sin los controles para asignar o quitar turnos. Es solo
+  // de pantalla: RLS ya rechaza esas escrituras en el servidor.
+  const puedeProgramar  = !has || has('horarios','crear') || has('horarios','editar');
+  const puedePlantillas = !has || has('horarios','editar');   // turnos_base exige 'editar'
+  const puedeOtorgar    = !has || has('novedades','crear');   // otorgar crea una novedad
   const turIdx=useMemo(()=>{const m={};turnos.forEach(t=>m[t.id]=t);return m;},[turnos]);
   const empIdx=useMemo(()=>{const m={};empleados.forEach(e=>m[e.id]=e);return m;},[empleados]);
 
@@ -40,6 +47,7 @@ export default function Horarios({db, set, toast, perfil, has}){
   // rápidos, o dos personas editando horarios al mismo tiempo) que revienta
   // el unique (empleado_id, fecha) — el error "horarios_empleado_id_fecha_key".
   const asignar=(eid,f)=>{
+    if(!puedeProgramar) return;
     const ex=progDe(eid,f);
     // Quitar un turno es un DELETE, y RLS lo anula en silencio si el rol no
     // tiene 'eliminar' sobre horarios. Se avisa aquí en vez de dejar que el
@@ -156,7 +164,7 @@ export default function Horarios({db, set, toast, perfil, has}){
   }
 
   return <Page title="Horarios" sub="Programación de turnos, horas a laborar y descansos compensatorios"
-    actions={<><Btn v="outline" icon="copy" onClick={copiarSemana}>Copiar semana</Btn>
+    actions={<>{puedeProgramar && <Btn v="outline" icon="copy" onClick={copiarSemana}>Copiar semana</Btn>}
       <Btn v="outline" icon="download" onClick={()=>{exportCSV('horarios_programados',
         (db.horarios||[]).map(h=>{const t=turIdx[h.tur],e=empIdx[h.emp];
           return {empleado:e?.nombre,cargo:e?.cargo,fecha:h.fecha,dia:nombreDia(h.fecha),
@@ -184,7 +192,7 @@ export default function Horarios({db, set, toast, perfil, has}){
             <Btn v="outline" s="sm" onClick={()=>setIni(addDias(ini,7))}>Siguiente</Btn>
           </div>
         </div>
-        <div className="mt-4 pt-4 border-t border-ink-100 dark:border-ink-800">
+        {puedeProgramar ? <div className="mt-4 pt-4 border-t border-ink-100 dark:border-ink-800">
           <p className="text-[11px] font-bold uppercase tracking-wide text-ink-500 mb-2">
             Turno a aplicar — haz clic en la celda para asignarlo, otra vez para quitarlo</p>
           <div className="flex flex-wrap gap-2">
@@ -196,6 +204,16 @@ export default function Horarios({db, set, toast, perfil, has}){
               </button>))}
           </div>
         </div>
+        : <div className="mt-4 pt-4 border-t border-ink-100 dark:border-ink-800">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-ink-500 mb-2">
+            Solo lectura — tu rol puede consultar la programación y los descansos, pero no modificarlos</p>
+          <div className="flex flex-wrap gap-2">
+            {turnos.map(t=>(
+              <span key={t.id} className={`px-3 py-1.5 rounded-lg text-xs font-bold ring-1 ring-inset ${TONE[t.color]}`}>
+                {t.abrev} · {t.label}{t.ini&&!t.interno&&<span className="ml-1.5 opacity-70 font-normal">{t.ini}–{t.fin}</span>}
+              </span>))}
+          </div>
+        </div>}
       </Card>
 
       <Card pad={false}>
@@ -218,20 +236,22 @@ export default function Horarios({db, set, toast, perfil, has}){
                   <Avatar nombre={e.nombre} size="w-7 h-7"/>
                   <div className="min-w-0 flex-1"><p className="text-xs font-bold truncate">{e.nombre.split(' ').slice(0,2).join(' ')}</p>
                     <p className="text-[10px] text-ink-400 truncate">{e.cargo}{e.interno?' · interno':''}</p></div>
-                  <button onClick={()=>aplicarFila(e.id)} title="Aplicar a toda la semana"
+                  {puedeProgramar && <button onClick={()=>aplicarFila(e.id)} title="Aplicar a toda la semana"
                     className="p-1 rounded text-ink-300 hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10 shrink-0">
-                    <Icon n="check" c="w-3.5 h-3.5"/></button>
+                    <Icon n="check" c="w-3.5 h-3.5"/></button>}
                 </div>
                 {dias.map(f=>{
                   const h=progDe(e.id,f); const t=h?turIdx[h.tur]:null;
                   const fest=db.festivos.includes(f)||esDomingo(f);
                   const libre=t&&(t.id==='DES'||t.id==='COM');
                   if(t&&!libre){ hSem+=horasTurno(t); if(fest) festTrab++; }
-                  return <button key={f} onClick={()=>asignar(e.id,f)}
+                  return <button key={f} onClick={()=>asignar(e.id,f)} disabled={!puedeProgramar}
                     title={t?`${t.label}${t.ini&&!t.interno?` ${t.ini}–${t.fin}`:''}${fest&&!libre?' · genera compensatorio':''}`:'Sin programar'}
                     className={`flex-1 h-9 rounded-lg text-[10px] font-extrabold transition-colors ring-1 ring-inset relative ${
-                      t?TONE[t.color]:'bg-ink-50 dark:bg-ink-900 ring-ink-200 dark:ring-ink-800 text-ink-300 hover:bg-ink-100 dark:hover:bg-ink-800'}`}>
-                    {t?t.abrev:'+'}
+                      puedeProgramar?'':'cursor-default '}${
+                      t?TONE[t.color]:`bg-ink-50 dark:bg-ink-900 ring-ink-200 dark:ring-ink-800 text-ink-300${
+                        puedeProgramar?' hover:bg-ink-100 dark:hover:bg-ink-800':''}`}`}>
+                    {t?t.abrev:(puedeProgramar?'+':'—')}
                     {fest&&t&&!libre&&<span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-rose-500"/>}
                   </button>;})}
                 <div className={`w-20 text-center text-xs font-extrabold num rounded-lg py-1.5 ${
@@ -355,7 +375,7 @@ export default function Horarios({db, set, toast, perfil, has}){
               <Td className="num font-extrabold">{c.saldo>0
                 ? <span className="text-rose-600">{c.saldo}</span>
                 : <span className="text-emerald-600">al día</span>}</Td>
-              <Td className="text-right">{c.saldo>0&&
+              <Td className="text-right">{c.saldo>0&&puedeOtorgar&&
                 <Btn v="soft" s="sm" icon="plus" onClick={()=>otorgar(c)}>Otorgar</Btn>}</Td>
             </tr>))}
         </Table>}
@@ -384,8 +404,8 @@ export default function Horarios({db, set, toast, perfil, has}){
       <div className="p-5 border-b border-ink-200 dark:border-ink-800 flex items-center justify-between">
         <div><h3 className="font-bold text-ink-900 dark:text-white">Plantillas de turno</h3>
           <p className="text-xs text-ink-500">Las horas efectivas ya descuentan el tiempo de comida</p></div>
-        <Btn s="sm" icon="plus" onClick={()=>setEditT({id:'T'+Date.now().toString(36).slice(-4).toUpperCase(),
-          label:'',ini:'08:00',fin:'17:00',desc:60,color:'brand',abrev:'NUE'})}>Nuevo turno</Btn>
+        {puedePlantillas && <Btn s="sm" icon="plus" onClick={()=>setEditT({id:'T'+Date.now().toString(36).slice(-4).toUpperCase(),
+          label:'',ini:'08:00',fin:'17:00',desc:60,color:'brand',abrev:'NUE'})}>Nuevo turno</Btn>}
       </div>
       <Table head={['Turno','Abrev.','Entrada','Salida','Descanso','Horas efectivas','Programados','']}>
         {turnos.map(t=>{
@@ -399,8 +419,8 @@ export default function Horarios({db, set, toast, perfil, has}){
             <Td className="num text-xs">{t.desc?`${t.desc} min`:'—'}</Td>
             <Td className="num font-bold text-xs">{t.ini?fmtNum(horasTurno(t),2)+' h':'—'}</Td>
             <Td className="num text-xs text-ink-500">{n}</Td>
-            <Td className="text-right"><button onClick={()=>setEditT({...t})}
-              className="p-1.5 rounded-lg text-ink-400 hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10"><Icon n="edit" c="w-4 h-4"/></button></Td>
+            <Td className="text-right">{puedePlantillas && <button onClick={()=>setEditT({...t})}
+              className="p-1.5 rounded-lg text-ink-400 hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10"><Icon n="edit" c="w-4 h-4"/></button>}</Td>
           </tr>;})}
       </Table>
     </Card>}

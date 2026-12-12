@@ -15,6 +15,12 @@ export default function Asistencia({db, set, toast, has}){
   // en vez de la tabla completa para poder listar a todo el equipo.
   const empleados = has?.('empleados','ver') ? db.empleados : (db.empleadosPublico||[]);
   const activos = empleados.filter(e=>e.estado==='ACTIVO');
+  // Un rol con solo «Ver» en Asistencia (ej. Gestión Humana) consulta las
+  // marcaciones sin los botones de registrar, editar o borrar. RLS ya
+  // rechaza esas escrituras; esto evita ofrecer acciones que van a fallar.
+  const puedeCrear    = !has || has('asistencia','crear');
+  const puedeEditar   = !has || has('asistencia','editar');
+  const puedeEliminar = !has || has('asistencia','eliminar');
   const delDia = db.asistencia.filter(r => r.fecha===fecha && (!emp||r.empleado===emp))
     .sort((a,b)=>hm2min(a.entrada)-hm2min(b.entrada));
 
@@ -56,7 +62,7 @@ export default function Asistencia({db, set, toast, has}){
         propiedad:db.propiedades.find(p=>p.id===r.propiedad)?.nombre||'',
         tipo:TIPOS_TIEMPO[r.tipo]?.label, entrada:r.entrada, salida:r.salida,
         horas:fmtNum(durMin(r)/60), metodo:r.metodo, observaciones:r.obs})))}>Exportar</Btn>
-      <Btn icon="plus" onClick={()=>setEdit(vacio)}>Nueva marcación</Btn></>}>
+      {puedeCrear && <Btn icon="plus" onClick={()=>setEdit(vacio)}>Nueva marcación</Btn>}</>}>
 
     <Card className="mb-4">
       <div className="grid sm:grid-cols-4 gap-4 items-end">
@@ -87,7 +93,7 @@ export default function Asistencia({db, set, toast, has}){
 
     {tab==='dia' && (resumen.length===0
       ? <Card><Empty icon="clock" title="Sin marcaciones este día" sub="No hay registros de asistencia para la fecha seleccionada."
-          action={<Btn icon="plus" onClick={()=>setEdit(vacio)}>Registrar marcación</Btn>}/></Card>
+          action={puedeCrear ? <Btn icon="plus" onClick={()=>setEdit(vacio)}>Registrar marcación</Btn> : null}/></Card>
       : <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">
         {resumen.map(r => (
           <Card key={r.emp.id} className={r.alertas.length?'ring-2 ring-rose-500/30':''}>
@@ -133,8 +139,8 @@ export default function Asistencia({db, set, toast, has}){
             <Td className="text-xs">{p?.nombre||'—'}</Td>
             <Td><Badge tone="slate">{r.metodo}</Badge></Td>
             <Td className="text-right whitespace-nowrap">
-              <button onClick={()=>setEdit(r)} className="p-1.5 rounded-lg text-ink-400 hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10"><Icon n="edit" c="w-4 h-4"/></button>
-              <button onClick={()=>borrar(r.id)} className="p-1.5 rounded-lg text-ink-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10"><Icon n="trash" c="w-4 h-4"/></button>
+              {puedeEditar && <button onClick={()=>setEdit(r)} className="p-1.5 rounded-lg text-ink-400 hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10"><Icon n="edit" c="w-4 h-4"/></button>}
+              {puedeEliminar && <button onClick={()=>borrar(r.id)} className="p-1.5 rounded-lg text-ink-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10"><Icon n="trash" c="w-4 h-4"/></button>}
             </Td></tr>;})}
       </Table>}</Card>}
 

@@ -7,7 +7,12 @@ import { leerPendientes, agregarPendiente, depurarPendientes } from '../lib/marc
 
 export default function Marcacion({db, set, toast, perfil, has}){
   const propio = perfil?.empleado_id || perfil?.empleadoId || '';
-  const [tab,setTab] = useState('kiosco');
+  // Marcar exige «Crear» en Asistencia o una cuenta vinculada a su propio
+  // empleado (políticas "propio"). Un rol que solo consulta (ej. Gestión
+  // Humana) no ve el kiosco: si intentara marcar, el servidor lo rechazaría
+  // y la marcación quedaría atascada en la cola local de ese dispositivo.
+  const puedeMarcar = !has || has('asistencia','crear') || !!propio;
+  const [tab,setTab] = useState(puedeMarcar ? 'kiosco' : 'inconsistencias');
   const [emp,setEmp] = useState(propio);
   const [prop,setProp] = useState('');
   const [tipo,setTipo] = useState('EFECTIVO');
@@ -252,13 +257,13 @@ export default function Marcacion({db, set, toast, perfil, has}){
         latitud:r.lat??'', longitud:r.lng??'', ip:r.ip??'' })))}>Exportar</Btn>}>
 
     <div className="mb-5"><Tabs active={tab} onChange={setTab} tabs={[
-      {id:'kiosco',label:'Kiosco de marcación'},
+      ...(puedeMarcar ? [{id:'kiosco',label:'Kiosco de marcación'}] : []),
       {id:'inconsistencias',label:'Inconsistencias',count:inconsistentes.length},
       {id:'qr',label:'Códigos QR de propiedades'},
       {id:'ayuda',label:'Cómo funciona'}]}/></div>
 
     {/* ═══ KIOSCO ═══ */}
-    {tab==='kiosco' && <div className="grid lg:grid-cols-5 gap-4">
+    {tab==='kiosco' && puedeMarcar && <div className="grid lg:grid-cols-5 gap-4">
       <Card className="lg:col-span-3">
         <h3 className="font-bold text-ink-900 dark:text-white mb-1">Nueva marcación</h3>
         <p className="text-xs text-ink-500 mb-5">El trabajador se identifica y el sistema valida que esté en la propiedad</p>
