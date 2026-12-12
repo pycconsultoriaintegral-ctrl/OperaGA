@@ -15,6 +15,12 @@ export default function EnReserva({db, set, toast, has}){
   // una estadía queda sin opciones ("No hay opciones") porque db.empleados
   // le llega vacío por RLS.
   const empleados = has?.('empleados','ver') ? db.empleados : (db.empleadosPublico||[]);
+  // Estadías usan el permiso de 'asistencia' (igual que RLS). Con solo «Ver»
+  // se consultan sin crear ni editar. Aprobar compensatorios crea una
+  // novedad, así que depende del permiso de crear en 'novedades'.
+  const puedeCrear   = !has || has('asistencia','crear');
+  const puedeEditar  = !has || has('asistencia','editar');
+  const puedeAprobar = !has || has('novedades','crear');
 
   const evalua = useMemo(() => {
     const m = {};
@@ -94,7 +100,7 @@ export default function EnReserva({db, set, toast, has}){
             disponibilidad:fmtNum(d.disp), sin_clasificar:fmtNum(d.sinClasificar),
             bloque_continuo_mayor:fmtNum(d.bloqueMax), cumple:d.cumple?'SI':'NO' })); });
         exportCSV('control_estadias', filas); toast('Reporte exportado'); }}>Exportar control</Btn>
-      <Btn icon="plus" onClick={()=>setEdit(vacio)}>Nueva estadía</Btn></>}>
+      {puedeCrear && <Btn icon="plus" onClick={()=>setEdit(vacio)}>Nueva estadía</Btn>}</>}>
 
     {/* Aviso legal de encabezado */}
     <Card className="mb-4 !p-4 bg-brand-50 dark:bg-brand-500/10 ring-brand-500/20">
@@ -137,11 +143,11 @@ export default function EnReserva({db, set, toast, has}){
                 <span className="text-amber-700 dark:text-amber-400">
                   {prop?.nombre} · {ev.total} días · {fmtFecha(est.desde)} → {fmtFecha(est.hasta)}</span>
                 <Badge tone="amber">{Math.round(ev.compensatorio)} día(s)</Badge>
-                <Btn s="sm" v="soft" icon="check" onClick={()=>generarCompensatorio(est)}>Aprobar</Btn>
+                {puedeAprobar && <Btn s="sm" v="soft" icon="check" onClick={()=>generarCompensatorio(est)}>Aprobar</Btn>}
               </div>))}
           </div>
         </div>
-        {pendientesComp.length>1 && <Btn s="sm" icon="check"
+        {pendientesComp.length>1 && puedeAprobar && <Btn s="sm" icon="check"
           onClick={()=>aprobarTodos(pendientesComp.map(p=>p.est))}>Aprobar todos</Btn>}
       </div>
     </Card>}
@@ -152,7 +158,7 @@ export default function EnReserva({db, set, toast, has}){
       {id:'finalizadas',label:'Finalizadas',count:porEstado('FINALIZADA').length}]}/></div>
 
     {lista.length===0 ? <Card><Empty icon="bed" title="Sin estadías" sub="No hay estadías en este estado."
-        action={<Btn icon="plus" onClick={()=>setEdit(vacio)}>Crear estadía</Btn>}/></Card>
+        action={puedeCrear ? <Btn icon="plus" onClick={()=>setEdit(vacio)}>Crear estadía</Btn> : null}/></Card>
     : <div className="grid lg:grid-cols-2 gap-4">
       {lista.map(est => {
         const ev = evalua[est.id];
@@ -200,9 +206,9 @@ export default function EnReserva({db, set, toast, has}){
           <div className="flex gap-2">
             <Btn v="outline" s="sm" className="flex-1" onClick={()=>setSel(est)} icon="doc">Ver detalle diario</Btn>
             {est.estado==='FINALIZADA'
-              ? <Btn v="soft" s="sm" className="flex-1" icon="calendar" onClick={()=>generarCompensatorio(est)}>
-                  Generar {fmtNum(ev.compensatorio,1)} d compensatorio</Btn>
-              : <Btn v="ghost" s="sm" icon="edit" onClick={()=>setEdit(est)}>Editar</Btn>}
+              ? (puedeAprobar && <Btn v="soft" s="sm" className="flex-1" icon="calendar" onClick={()=>generarCompensatorio(est)}>
+                  Generar {fmtNum(ev.compensatorio,1)} d compensatorio</Btn>)
+              : (puedeEditar && <Btn v="ghost" s="sm" icon="edit" onClick={()=>setEdit(est)}>Editar</Btn>)}
           </div>
         </Card>;
       })}
