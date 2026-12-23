@@ -1,6 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '../lib/supabaseClient.js';
 import { TABLAS, TABLAS_SYNCABLES, cfgFromRow, cfgToRow } from '../lib/columnMap.js';
+import { crearEspejo, CLAVES, EMPLEADOS_PUBLICO } from './espejo.js';
+
+export { traerTodo } from './espejo.js';
 
 const fmtFechaHora = iso => {
   if (!iso) return '—';
@@ -9,40 +12,10 @@ const fmtFechaHora = iso => {
   return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 
-/* ──────────────────────────────────────────────────────────────────────────
-   La Data API de Supabase corta toda respuesta en "Max rows" (1000 por
-   defecto) y NO avisa: devuelve las primeras 1000 filas como si fueran todas.
-   `horarios` ya pasa de 4000, así que la app solo veía las más viejas. Las
-   celdas de la semana en curso salían vacías, el supervisor las llenaba, y
-   como la fila sí existía en el servidor el guardado se resolvía como UPDATE
-   (por eso en la auditoría había 26 UPDATE y ningún INSERT). Al recargar
-   volvían a llegar las mismas 1000 viejas y su trabajo "desaparecía" —
-   aunque en la base nunca se borró nada.
-
-   `traerTodo` pide la tabla por páginas con .range() hasta agotarla, y
-   ordena por `id` para que el paginado sea estable entre peticiones.
-   ────────────────────────────────────────────────────────────────────────── */
-const PAGINA = 1000;
-
-export async function traerTodo(tabla, columnas = '*'){
-  const filas = [];
-  for (let desde = 0; ; desde += PAGINA) {
-    const { data, error } = await supabase.from(tabla).select(columnas)
-      .order('id', { ascending: true }).range(desde, desde + PAGINA - 1);
-    if (error) return { data: null, error };
-    filas.push(...(data || []));
-    if (!data || data.length < PAGINA) break;   // última página
-  }
-  return { data: filas, error: null };
-}
-
-/** Trae todas las tablas de Supabase y arma el mismo objeto `db` que ya
- *  consumen los 11 módulos (misma forma que el localStorage del prototipo). */
-async function fetchAll(){
-  const [
-    cfgRes, festivosRes, profilesRes, auditoriaRes, rolesRes, permisosRes, cargosRes, empPublicoRes,
-    ...tablaRes
-  ] = await Promise.all([
+/** Tablas pequeñas sin `updated_at` (configuración, festivos, usuarios, roles…).
+ *  Devuelve esa parte del objeto `db` que consumen los 11 módulos. */
+async function fetchGenerales(){
+  const [cfgRes, festivosRes, profilesRes, auditoriaRes, rolesRes, permisosRes, cargosRes] = await Promise.all([
     supabase.from('configuracion').select('*').eq('id', 1).maybeSingle(),
     supabase.from('festivos').select('fecha').order('fecha'),
     supabase.from('profiles').select('id,nombre,email,estado,rol_id,empleado_id,roles(codigo,nombre)'),
@@ -50,33 +23,20 @@ async function fetchAll(){
       .order('fecha', { ascending: false }).limit(200),
     supabase.from('roles').select('id,codigo,nombre,descripcion').order('id'),
     supabase.from('permisos').select('id,rol_id,modulo,ver,crear,editar,eliminar,exportar'),
-    supabase.from('cargos').select('id,nombre').order('nombre'),
-    // Vista sin campos sensibles (salario, banco, EPS/AFP/ARL): la usan roles
-    // que solo tienen ver=true en 'empleados_publico' (ej. Supervisor), ya que
-    // la tabla `empleados` les bloquea todo salvo su propia fila (RLS).
-    traerTodo('empleados_publico'),
-    // Paginadas: son las que crecen con la operación. `horarios` ya pasa de
-    // 4000 filas y sin paginar llegaban solo las primeras 1000.
-    ...TABLAS_SYNCABLES.map(key => traerTodo(TABLAS[key].table))
+    supabase.from('cargos').select('id,nombre').order('nombre')
   ]);
 
-  for (const res of [cfgRes, festivosRes, profilesRes, auditoriaRes, rolesRes, permisosRes, ...tablaRes]) {
+  for (const res of [cfgRes, festivosRes, profilesRes, auditoriaRes, rolesRes, permisosRes]) {
     if (res.error) throw res.error;
   }
   // La tabla `cargos` es de la migración 0008: si todavía no se ha corrido en
   // este proyecto de Supabase, no tiene que tumbar el resto de la app.
   if (cargosRes.error) console.warn('Tabla `cargos` no disponible (¿falta correr la migración 0008?):', cargosRes.error.message);
-  // Igual con la vista `empleados_publico` sin RLS propia (migración 0009).
-  if (empPublicoRes.error) console.warn('Vista `empleados_publico` no disponible (¿falta correr la migración 0009?):', empPublicoRes.error.message);
 
   const db = {
     cfg: cfgFromRow(cfgRes.data),
-    festivos: (festivosRes.data || []).map(f => f.fecha),
-    empleadosPublico: (empPublicoRes.data || []).map(TABLAS.empleados.fromRow)
+    festivos: (festivosRes.data || []).map(f => f.fecha)
   };
-  TABLAS_SYNCABLES.forEach((key, i) => {
-    db[key] = (tablaRes[i].data || []).map(TABLAS[key].fromRow);
-  });
 
   const perfilesPorId = {};
   (profilesRes.data || []).forEach(p => { perfilesPorId[p.id] = p; });
@@ -196,6 +156,12 @@ async function syncChanges(prevDb, nextDb){
   ]);
 }
 
+// Con Realtime activo el refresco periódico es solo una red de seguridad; sin
+// él es la única forma de enterarse de los cambios ajenos.
+const CADA_EN_VIVO = 15 * 60 * 1000;
+const CADA_SIN_VIVO = 3 * 60 * 1000;
+const MIN_ENTRE_VUELTAS = 30 * 1000;   // `visibilitychange` y `focus` llegan juntos
+
 /**
  * Reemplazo de useState(loadDB)+saveDB (Fase 0, localStorage) por datos reales
  * de Supabase: carga inicial, escritura optimista con sincronización en
@@ -237,16 +203,69 @@ export function useRemoteDB(toast, userId){
   // el mismo orden en que se dispararon.
   const recargarQueueRef = useRef(Promise.resolve());
 
-  const recargar = useCallback(() => {
-    const startGen = genRef.current;
+  // Copia de lo que hay en el servidor; ver espejo.js.
+  const espejoRef = useRef(null);
+  if (!espejoRef.current) espejoRef.current = crearEspejo();
+  // Tablas ya actualizadas en el espejo que aún no se han llevado a pantalla
+  // (porque hubo una edición local durante la descarga).
+  const porAplicarRef = useRef(new Set());
+  const generalesPendRef = useRef(false);
+  const ultimaRef = useRef(0);       // último intento de revisión completa
+  const falloRef = useRef(false);
+  const reintentoRef = useRef(null);
+
+  // Cola de guardados (ver encolarSync, más abajo).
+  const syncQueueRef = useRef(Promise.resolve());
+
+  /** Pone al día la app bajando solo lo que cambió.
+   *  - `claves`: tablas a revisar; sin indicarlas, todas y además las generales.
+   *  - Sin `claves` también se reemplaza en pantalla lo que no se pudo guardar. */
+  const recargar = useCallback(claves => {
+    if (!claves) ultimaRef.current = Date.now();
     const p = recargarQueueRef.current.then(async () => {
       try {
-        const fresh = await fetchAll();
-        if (genRef.current !== startGen) return; // hubo una edición local durante el fetch: descartar esta foto vieja
+        // Esperar los guardados en curso (también los que se encolen mientras
+        // tanto): si no, la foto saldría sin ellos y los borraría de pantalla.
+        let cola;
+        do { cola = syncQueueRef.current; await cola; } while (cola !== syncQueueRef.current);
+        const startGen = genRef.current;
+        const espejo = espejoRef.current;
+        const conGenerales = !claves || generalesPendRef.current;
+        // Lo pendiente se vuelve a consultar: el espejo puede no tener aún lo
+        // último que guardó esta misma sesión.
+        const revisar = claves ? [...new Set([...claves, ...porAplicarRef.current])] : CLAVES;
+        const [generales] = await Promise.all([
+          conGenerales ? fetchGenerales() : null,
+          ...revisar.map(async clave => {
+            try {
+              if (await espejo.actualizar(clave) || !claves) porAplicarRef.current.add(clave);
+            } catch (err) {
+              // Vista de la migración 0009: si falta, no debe tumbar la app.
+              if (clave !== EMPLEADOS_PUBLICO) throw err;
+              console.warn('Vista `empleados_publico` no disponible (¿falta correr la migración 0009?):', err.message);
+              porAplicarRef.current.add(clave);
+            }
+          })
+        ]);
+        if (genRef.current !== startGen) {
+          // Hubo una edición local durante la descarga: no pisarla. El espejo
+          // ya quedó al día, así que reintentar cuesta muy poco.
+          generalesPendRef.current = conGenerales;
+          clearTimeout(reintentoRef.current);
+          reintentoRef.current = setTimeout(() => recargar([]), 3000);
+          return;
+        }
+        generalesPendRef.current = false;
+        falloRef.current = false;
+        const fresh = { ...dbRef.current, ...generales };
+        revisar.forEach(clave => {
+          if (porAplicarRef.current.delete(clave)) fresh[clave] = espejo.filas(clave);
+        });
         dbRef.current = fresh;
         setDbState(fresh);
         setUltimaCarga(Date.now());
       } catch (err) {
+        falloRef.current = true;
         console.error(err);
         toastRef.current?.('No se pudo cargar la información: ' + err.message, 'rose');
       }
@@ -258,21 +277,39 @@ export function useRemoteDB(toast, userId){
   useEffect(() => {
     recargar().finally(() => setLoading(false));
 
-    const tablasRealtime = [...TABLAS_SYNCABLES.map(k => TABLAS[k].table), 'festivos', 'configuracion', 'cargos'];
+    // Cada aviso de Realtime refresca solo la tabla que cambió.
+    const claveDe = Object.fromEntries(TABLAS_SYNCABLES.map(k => [TABLAS[k].table, k]));
+    const tablasRealtime = [...Object.keys(claveDe), 'festivos', 'configuracion', 'cargos'];
     let timeoutId = null;
-    const debounceRecargar = () => { clearTimeout(timeoutId); timeoutId = setTimeout(recargar, 400); };
+    let sucias = new Set();
+    let generalesSucias = false;
+    const avisar = table => {
+      const clave = claveDe[table];
+      if (clave) sucias.add(clave); else generalesSucias = true;
+      if (clave === 'empleados') sucias.add(EMPLEADOS_PUBLICO);
+      clearTimeout(timeoutId);
+      timeoutId = setTimeout(() => {
+        const claves = generalesSucias ? undefined : [...sucias];
+        sucias = new Set(); generalesSucias = false;
+        recargar(claves);
+      }, 1000);
+    };
 
-    // Refrescar al volver a la pestaña y cada 3 min mientras esté visible.
+    // Refrescar al volver a la pestaña y periódicamente mientras esté visible.
     // Realtime NO se puede dar por garantizado: el websocket se cae al
     // suspender el portátil o perder la red, la tabla puede no estar en la
     // publicación `supabase_realtime`, y RLS filtra los eventos. Si eso falla
     // en silencio, quien deja la pestaña abierta nunca ve lo que otro guardó
     // —justo el "Mauricio creó los horarios y a mí no se me reflejan"—.
     // Estas dos redes de seguridad hacen que la información llegue igual.
-    const alVolver = () => { if (document.visibilityState === 'visible') recargar(); };
+    let vivo = false;
+    const refrescarSiPasaron = ms => {
+      if (document.visibilityState === 'visible' && Date.now() - ultimaRef.current >= ms) recargar();
+    };
+    const alVolver = () => refrescarSiPasaron(MIN_ENTRE_VUELTAS);
     document.addEventListener('visibilitychange', alVolver);
     window.addEventListener('focus', alVolver);
-    const intervalo = setInterval(alVolver, 180000);
+    const intervalo = setInterval(() => refrescarSiPasaron(vivo && !falloRef.current ? CADA_EN_VIVO : CADA_SIN_VIVO), 60000);
 
     // Encolar los recargar() (arriba) evita que se resuelvan fuera de orden
     // entre sí, pero no evita el caso más común: esta MISMA sesión recibe el
@@ -293,8 +330,12 @@ export function useRemoteDB(toast, userId){
     const channel = supabase.channel('opera-realtime');
     tablasRealtime.forEach(table => {
       channel.on('postgres_changes', { event: '*', schema: 'public', table }, payload => {
+        if (payload.eventType === 'DELETE' && claveDe[table] && payload.old?.id) {
+          const claves = table === 'empleados' ? ['empleados', EMPLEADOS_PUBLICO] : [claveDe[table]];
+          claves.forEach(c => { if (espejoRef.current.quitar(c, payload.old.id)) porAplicarRef.current.add(c); });
+        }
         if (esCambioPropio(payload)) return;
-        debounceRecargar();
+        avisar(table);
       });
     });
     // `subscribe()` iba sin callback: si el canal fallaba (tabla fuera de la
@@ -303,7 +344,7 @@ export function useRemoteDB(toast, userId){
     // registra el estado —para poder mostrarlo en pantalla— y al reconectar
     // se recarga, porque durante la caída pudo cambiar cualquier cosa.
     channel.subscribe(status => {
-      const vivo = status === 'SUBSCRIBED';
+      vivo = status === 'SUBSCRIBED';
       setEnVivo(vivo);
       if (vivo) recargar();
       else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') console.warn('Realtime:', status);
@@ -311,6 +352,7 @@ export function useRemoteDB(toast, userId){
 
     return () => {
       clearTimeout(timeoutId);
+      clearTimeout(reintentoRef.current);
       clearInterval(intervalo);
       document.removeEventListener('visibilitychange', alVolver);
       window.removeEventListener('focus', alVolver);
@@ -325,7 +367,7 @@ export function useRemoteDB(toast, userId){
   // chocando contra el unique (empleado_id, fecha) de `horarios`. Encolar
   // aquí obliga a que cada sincronización espere a que termine la anterior,
   // preservando el orden real en que se aplicaron los cambios de estado.
-  const syncQueueRef = useRef(Promise.resolve());
+  // (`syncQueueRef` se declara arriba porque recargar() también la espera.)
 
   // Aviso persistente de "no se pudo guardar", con reintento. Ver encolarSync.
   const [errorSync, setErrorSync] = useState(null);
@@ -380,5 +422,8 @@ export function useRemoteDB(toast, userId){
     encolarSync(base, next, onError);
   }, [encolarSync]);
 
-  return { db, set, loading, refrescar: recargar, errorSync, ultimaCarga, enVivo };
+  // Sin argumentos: así un `onClick={refrescar}` no pasa el evento como `claves`.
+  const refrescar = useCallback(() => recargar(), [recargar]);
+
+  return { db, set, loading, refrescar, errorSync, ultimaCarga, enVivo };
 }
