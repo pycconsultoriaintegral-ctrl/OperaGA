@@ -73,6 +73,8 @@ export const TABLAS = {
 
   horarios: {
     table: 'horarios',
+    // Es la tabla más grande: pedir solo lo que se usa.
+    columnas: 'id,empleado_id,fecha,turno_id,updated_at',
     fromRow: r => ({ id: r.id, emp: r.empleado_id, fecha: r.fecha, tur: r.turno_id }),
     toRow: o => ({ empleado_id: o.emp, fecha: o.fecha, turno_id: o.tur }),
     // Dos sesiones editando el mismo empleado+fecha al mismo tiempo pueden
@@ -84,17 +86,21 @@ export const TABLAS = {
 
   asistencia: {
     table: 'asistencia',
+    // Sin `foto_url`: guarda la foto completa en base64 y ninguna pantalla la
+    // muestra, pero se descargaba con cada refresco. La foto sigue en la base.
+    columnas: 'id,empleado_id,propiedad_id,fecha,tipo,entrada,salida,metodo,obs,lat,lng,ip,validacion,updated_at',
     fromRow: r => ({
       id: r.id, empleado: r.empleado_id, propiedad: r.propiedad_id, fecha: r.fecha,
       tipo: r.tipo, entrada: hhmm(r.entrada), salida: hhmm(r.salida), metodo: r.metodo,
-      obs: r.obs || '', lat: num(r.lat), lng: num(r.lng), ip: r.ip, validacion: r.validacion,
-      foto: r.foto_url
+      obs: r.obs || '', lat: num(r.lat), lng: num(r.lng), ip: r.ip, validacion: r.validacion
     }),
     toRow: o => ({
       empleado_id: o.empleado, propiedad_id: o.propiedad || null, fecha: o.fecha, tipo: o.tipo,
       entrada: o.entrada, salida: o.salida, metodo: o.metodo, obs: o.obs || null,
       lat: o.lat ?? null, lng: o.lng ?? null, ip: o.ip || null, validacion: o.validacion || null,
-      foto_url: o.foto || null
+      // Solo se envía si hay foto nueva: como no se descarga, mandar null al
+      // editar una marcación borraría la que ya está guardada.
+      ...(o.foto ? { foto_url: o.foto } : {})
     })
   },
 
